@@ -71,4 +71,4 @@ Artemisia I of Caria was a queen who commanded her own ships at the Battle of Sa
 
 When she was cornered during the retreat, she rammed a ship on her own side, fooled her pursuer into breaking off, and got away.
 
-this was pretty inspirint to me, so I named my chess engine after it. :)
+this was pretty inspiring to me, so I named my chess engine after it. :)
