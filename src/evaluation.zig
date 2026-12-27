@@ -8,118 +8,22 @@ const Square = @import("third_party/water/core/types.zig").Square;
 
 // I should really start writing my own chess logic. i feel like such a cuck using water.
 
-const std = @import("std");
+const constants = @import("constants.zig");
 
 // this is a little confusing even to me, so correct me if I'm wrong on this, but:
 // Piece-square tables are stored rank 8 to rank 1, with files a to h.
-// Water'ssquare indices run from a1=0 to h8=63. white's sqiares are vertically flipped to
+// Water's square indices run from a1=0 to h8=63. white's sqiares are vertically flipped to
 // match the table orientation; black's are not.
 // All values are centipawns from the perspective of the side owning the piece.
 
-const PST_PAWN = [64]i32{
-    0,  0,  0,   0,   0,   0,   0,  0,
-    50, 50, 50,  50,  50,  50,  50, 50,
-    10, 10, 20,  30,  30,  20,  10, 10,
-    5,  5,  10,  25,  25,  10,  5,  5,
-    0,  0,  0,   20,  20,  0,   0,  0,
-    5,  -5, -10, 0,   0,   -10, -5, 5,
-    5,  10, 10,  -20, -20, 10,  10, 5,
-    0,  0,  0,   0,   0,   0,   0,  0,
-};
-
-const PST_KNIGHT = [64]i32{
-    -50, -40, -30, -30, -30, -30, -40, -50,
-    -40, -20, 0,   0,   0,   0,   -20, -40,
-    -30, 0,   10,  15,  15,  10,  0,   -30,
-    -30, 5,   15,  20,  20,  15,  5,   -30,
-    -30, 0,   15,  20,  20,  15,  0,   -30,
-    -30, 5,   10,  15,  15,  10,  5,   -30,
-    -40, -20, 0,   5,   5,   0,   -20, -40,
-    -50, -40, -30, -30, -30, -30, -40, -50,
-};
-
-const PST_BISHOP = [64]i32{
-    -20, -10, -10, -10, -10, -10, -10, -20,
-    -10, 0,   0,   0,   0,   0,   0,   -10,
-    -10, 0,   5,   10,  10,  5,   0,   -10,
-    -10, 5,   5,   10,  10,  5,   5,   -10,
-    -10, 0,   10,  10,  10,  10,  0,   -10,
-    -10, 10,  10,  10,  10,  10,  10,  -10,
-    -10, 5,   0,   0,   0,   0,   5,   -10,
-    -20, -10, -10, -10, -10, -10, -10, -20,
-};
-
-const PST_ROOK = [64]i32{
-    0,  0,  0,  0,  0,  0,  0,  0,
-    5,  10, 10, 10, 10, 10, 10, 5,
-    -5, 0,  0,  0,  0,  0,  0,  -5,
-    -5, 0,  0,  0,  0,  0,  0,  -5,
-    -5, 0,  0,  0,  0,  0,  0,  -5,
-    -5, 0,  0,  0,  0,  0,  0,  -5,
-    -5, 0,  0,  0,  0,  0,  0,  -5,
-    0,  0,  0,  5,  5,  0,  0,  0,
-};
-
-const PST_QUEEN = [64]i32{
-    -20, -10, -10, -5, -5, -10, -10, -20,
-    -10, 0,   0,   0,  0,  0,   0,   -10,
-    -10, 0,   5,   5,  5,  5,   0,   -10,
-    -5,  0,   5,   5,  5,  5,   0,   -5,
-    0,   0,   5,   5,  5,  5,   0,   -5,
-    -10, 5,   5,   5,  5,  5,   0,   -10,
-    -10, 0,   5,   0,  0,  0,   0,   -10,
-    -20, -10, -10, -5, -5, -10, -10, -20,
-};
-
-const PST_KING_MG = [64]i32{
-    -30, -40, -40, -50, -50, -40, -40, -30,
-    -30, -40, -40, -50, -50, -40, -40, -30,
-    -30, -40, -40, -50, -50, -40, -40, -30,
-    -30, -40, -40, -50, -50, -40, -40, -30,
-    -20, -30, -30, -40, -40, -30, -30, -20,
-    -10, -20, -20, -20, -20, -20, -20, -10,
-    20,  20,  0,   0,   0,   0,   20,  20,
-    20,  30,  10,  0,   0,   10,  30,  20,
-};
-
-const PST_KING_EG = [64]i32{
-    -50, -40, -30, -20, -20, -30, -40, -50,
-    -30, -20, -10, 0,   0,   -10, -20, -30,
-    -30, -10, 20,  30,  30,  20,  -10, -30,
-    -30, -10, 30,  40,  40,  30,  -10, -30,
-    -30, -10, 30,  40,  40,  30,  -10, -30,
-    -30, -10, 20,  30,  30,  20,  -10, -30,
-    -30, -30, 0,   0,   0,   0,   -30, -30,
-    -50, -30, -30, -30, -30, -30, -30, -50,
-};
-
-const PASSED_PAWN_BONUS = [8]i32{
-    0, // Rank 1
-    0,
-    10,
-    20,
-    35,
-    60,
-    100,
-    0, // Rank 8
-};
-
-// bonuses for stuff.
-
-const BISHOP_PAIR_BONUS: i32 = 30;
-const DOUBLED_PAWN_PENALTY: i32 = 12;
-const ISOLATED_PAWN_PENALTY: i32 = 10;
-
-const MAX_GAME_PHASE: i32 = 24;
-
 fn piecePst(piece_type: PieceType) *const [64]i32 {
     return switch (piece_type) {
-        .pawn => &PST_PAWN,
-        .knight => &PST_KNIGHT,
-        .bishop => &PST_BISHOP,
-        .rook => &PST_ROOK,
-        .queen => &PST_QUEEN,
-        .king => &PST_KING_MG,
+        .pawn => &constants.PST_PAWN,
+        .knight => &constants.PST_KNIGHT,
+        .bishop => &constants.PST_BISHOP,
+        .rook => &constants.PST_ROOK,
+        .queen => &constants.PST_QUEEN,
+        .king => &constants.PST_KING_MG,
         .none => unreachable,
     };
 }
@@ -144,7 +48,7 @@ fn gamePhase(board: *const Board) i32 {
         };
     }
 
-    return @min(phase, MAX_GAME_PHASE);
+    return @min(phase, constants.MAX_GAME_PHASE);
 }
 
 // returns the combined piece-square score from white's perspective.
@@ -163,11 +67,11 @@ pub fn evaluatePst(board: *const Board) i32 {
         const piece_type = piece.asType();
 
         const value = if (piece_type == .king) blk: {
-            const middlegame = PST_KING_MG[table_index];
-            const endgame = PST_KING_EG[table_index];
+            const middlegame = constants.PST_KING_MG[table_index];
+            const endgame = constants.PST_KING_EG[table_index];
             break :blk @divTrunc(
-                middlegame * phase + endgame * (MAX_GAME_PHASE - phase),
-                MAX_GAME_PHASE,
+                middlegame * phase + endgame * (constants.MAX_GAME_PHASE - phase),
+                constants.MAX_GAME_PHASE,
             );
         } else piecePst(piece_type)[table_index];
 
@@ -208,7 +112,7 @@ pub fn evaluateWhite(board: *const Board) i32 {
         switch (piece.asType()) {
             .pawn => {
                 has_pawn_or_major_piece = true;
-                score += sign * (100 + PST_PAWN[ti]);
+                score += sign * (constants.PIECE_VALUES[PieceType.pawn.index()] + constants.PST_PAWN[ti]);
 
                 const file: usize = index & 7;
                 const rank: i32 = @intCast(index >> 3);
@@ -223,23 +127,23 @@ pub fn evaluateWhite(board: *const Board) i32 {
             .knight => {
                 phase += 1;
                 minors += 1;
-                score += sign * (320 + PST_KNIGHT[ti]);
+                score += sign * (constants.PIECE_VALUES[PieceType.knight.index()] + constants.PST_KNIGHT[ti]);
             },
             .bishop => {
                 phase += 1;
                 minors += 1;
                 bishops[c] += 1;
-                score += sign * (330 + PST_BISHOP[ti]);
+                score += sign * (constants.PIECE_VALUES[PieceType.bishop.index()] + constants.PST_BISHOP[ti]);
             },
             .rook => {
                 phase += 2;
                 has_pawn_or_major_piece = true;
-                score += sign * (500 + PST_ROOK[ti]);
+                score += sign * (constants.PIECE_VALUES[PieceType.rook.index()] + constants.PST_ROOK[ti]);
             },
             .queen => {
                 phase += 4;
                 has_pawn_or_major_piece = true;
-                score += sign * (900 + PST_QUEEN[ti]);
+                score += sign * (constants.PIECE_VALUES[PieceType.queen.index()] + constants.PST_QUEEN[ti]);
             },
             .king => king_table_index[c] = ti,
             .none => {},
@@ -250,19 +154,19 @@ pub fn evaluateWhite(board: *const Board) i32 {
     if (!has_pawn_or_major_piece and minors <= 1) return 0;
 
     // Tapered king placement.
-    phase = @min(phase, MAX_GAME_PHASE);
+    phase = @min(phase, constants.MAX_GAME_PHASE);
     for (0..2) |c| {
         const ti = king_table_index[c];
         const value = @divTrunc(
-            PST_KING_MG[ti] * phase + PST_KING_EG[ti] * (MAX_GAME_PHASE - phase),
-            MAX_GAME_PHASE,
+            constants.PST_KING_MG[ti] * phase + constants.PST_KING_EG[ti] * (constants.MAX_GAME_PHASE - phase),
+            constants.MAX_GAME_PHASE,
         );
         score += if (c == 0) value else -value;
     }
 
     // checking for the bishop pair.
-    if (bishops[0] >= 2) score += BISHOP_PAIR_BONUS;
-    if (bishops[1] >= 2) score -= BISHOP_PAIR_BONUS;
+    if (bishops[0] >= 2) score += constants.BISHOP_PAIR_BONUS;
+    if (bishops[1] >= 2) score -= constants.BISHOP_PAIR_BONUS;
 
     // checking the pawn structure.
     for (0..2) |c| {
@@ -272,7 +176,7 @@ pub fn evaluateWhite(board: *const Board) i32 {
         // doubled pawns are penalized for each extra pawn on a file.
         for (0..8) |file| {
             if (pawn_count[c][file] > 1) {
-                score -= sign * DOUBLED_PAWN_PENALTY * (pawn_count[c][file] - 1);
+                score -= sign * constants.DOUBLED_PAWN_PENALTY * (pawn_count[c][file] - 1);
             }
         }
 
@@ -291,7 +195,7 @@ pub fn evaluateWhite(board: *const Board) i32 {
             if (right_file) |f| {
                 if (pawn_count[c][f] > 0) has_neighbor = true;
             }
-            if (!has_neighbor) score -= sign * ISOLATED_PAWN_PENALTY;
+            if (!has_neighbor) score -= sign * constants.ISOLATED_PAWN_PENALTY;
 
             // Passed: no enemy pawn ahead on this or an adjacent file.
             var blocked = false;
@@ -307,7 +211,7 @@ pub fn evaluateWhite(board: *const Board) i32 {
             }
             if (!blocked) {
                 const relative_rank: usize = @intCast(if (c == 0) rank else 7 - rank);
-                score += sign * PASSED_PAWN_BONUS[relative_rank];
+                score += sign * constants.PASSED_PAWN_BONUS[relative_rank];
             }
         }
     }

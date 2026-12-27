@@ -14,56 +14,17 @@ const movegen = @import("third_party/water/movegen/movegen.zig");
 const water_uci = @import("third_party/water/core/uci.zig");
 
 const evaluation = @import("evaluation.zig");
+const constants = @import("constants.zig");
 
 const std = @import("std");
 
-// I should add all of these variables below to a seperate file since they're used everywhere.
-
-const INFINITE: i32 = 30_000;
-const MATE_SCORE: i32 = 29_000;
-const MAX_PLY: u8 = 128;
-const DELTA_MARGIN: i32 = 200;
-pub const DEFAULT_HASH_MB: usize = 16;
-pub const MIN_HASH_MB: usize = 1;
-pub const MAX_HASH_MB: usize = 4096;
-const TIME_CHECK_INTERVAL: u64 = 1024;
-const ASPIRATION_START_DEPTH: u8 = 5;
-const ASPIRATION_DELTA: i32 = 50;
-const MAX_PV_LENGTH: usize = 32;
-
-// history_keys[i] is the position key after the i-th move since the last
-// resetHistory(); history_hm[i] is the halfmove clock in that position.
-// The UCI layer feeds the game moves in; the search pushes/pops below that.
-// pretty smart, huh? probably not.
-
-const HISTORY_CAP: usize = 4096;
-const HISTORY_KEEP: usize = 1024;
-const HISTORY_SLACK: usize = 400;
-
-var history_keys: [HISTORY_CAP]u64 = undefined;
-var history_hm: [HISTORY_CAP]u16 = undefined;
-var history_len: usize = 0;
-
-const HISTORY_LIMIT: i32 = 16_384;
-
-var killers: [MAX_PLY][2]Move = @splat(@splat(Move.init()));
-// Indexed [side to move][from square][to square].
-var history: [2][64][64]i32 = @splat(@splat(@splat(0)));
-
-// Score tiers: TT move > promotions > captures > killers > history.
-const SCORE_TT: i32 = 2_000_000;
-const SCORE_PROMOTION: i32 = 1_500_000;
-const SCORE_CAPTURE: i32 = 1_000_000;
-const SCORE_KILLER_1: i32 = 900_000;
-const SCORE_KILLER_2: i32 = 800_000;
-
-const Bound = enum(u2) {
+pub const Bound = enum(u2) {
     exact = 0,
     lower = 1,
     upper = 2,
 };
 
-const TTEntry = struct {
+pub const TTEntry = struct {
     key: u64 = 0,
     depth: u8 = 0,
     score: i32 = 0,
@@ -72,14 +33,7 @@ const TTEntry = struct {
     used: bool = false,
 };
 
-var tt: []TTEntry = &.{};
-var tt_mask: usize = 0;
-
-var nodes: u64 = 0;
-
-const PIECE_VALUES = [_]i32{ 100, 320, 330, 500, 900, 0, 0 }; // The second zero is for the none piecetype of empty squares.
-
-const SearchControl = struct {
+pub const SearchControl = struct {
     timer: ?std.time.Timer,
     deadline_ns: u64,
     external_stop: ?*const std.atomic.Value(bool) = null,
@@ -101,7 +55,7 @@ const SearchControl = struct {
         return self.stopped;
     }
 
-    fn elapsedns(self: *SearchControl) u64 {
+    fn elapsedNs(self: *SearchControl) u64 {
         if (self.timer) |*timer| return timer.read();
         return 0;
     }
@@ -121,11 +75,29 @@ pub const SearchResult = struct {
     }
 };
 
-const RootResult = struct {
+pub const RootResult = struct {
     score: i32,
     best_move: Move,
     stopped: bool,
 };
+
+// history_keys[i] is the position key after the i-th move since the last
+// resetHistory(); history_hm[i] is the halfmove clock in that position.
+// The UCI layer feeds the game moves in; the search pushes/pops below that.
+// pretty smart, huh? probably not.
+
+var history_keys: [constants.HISTORY_CAP]u64 = undefined;
+var history_hm: [constants.HISTORY_CAP]u16 = undefined;
+var history_len: usize = 0;
+
+var killers: [constants.MAX_PLY][2]Move = @splat(@splat(Move.init()));
+// Indexed [side to move][from square][to square].
+var history: [2][64][64]i32 = @splat(@splat(@splat(0)));
+
+var tt: []TTEntry = &.{};
+var tt_mask: usize = 0;
+
+var nodes: u64 = 0;
 
 pub fn resetHistory(key: u64, halfmove: u16) void {
     history_keys[0] = key;
@@ -140,11 +112,11 @@ pub fn pushToHistory(key: u64, irreversible: bool) void {
     }
 
     // search will push its own history, so we keep headroom for it by discarding old history
-    if (history_len >= HISTORY_CAP - HISTORY_SLACK) {
-        const start = history_len - HISTORY_KEEP;
-        std.mem.copyForwards(u64, history_keys[0..HISTORY_KEEP], history_keys[start..history_len]);
-        std.mem.copyForwards(u16, history_hm, history_hm[start..history_len]);
-        history_len = HISTORY_KEEP;
+    if (history_len >= constants.HISTORY_CAP - constants.HISTORY_SLACK) {
+        const start = history_len - constants.HISTORY_KEEP;
+        std.mem.copyForwards(u64, history_keys[0..constants.HISTORY_KEEP], history_keys[start..history_len]);
+        std.mem.copyForwards(u16, history_hm[0..constants.HISTORY_KEEP], history_hm[start..history_len]);
+        history_len = constants.HISTORY_KEEP;
     }
 
     const hm: u16 = if (irreversible) 0 else history_hm[history_len - 1] +| 1;
@@ -204,11 +176,11 @@ fn undoMove(board: *Board, move: Move) void {
 }
 
 fn ttClear() void {
-    @memset(tt, TTEntry);
+    @memset(tt, TTEntry{});
 }
 
 pub fn setHashSize(mb: usize) !void {
-    const clamped = std.math.clamp(mb, MIN_HASH_MB, MAX_HASH_MB);
+    const clamped = std.math.clamp(mb, constants.MIN_HASH_MB, constants.MAX_HASH_MB);
     const bytes = clamped * 1024 * 1024;
     const entries = std.math.floorPowerOfTwo(usize, @max(1, bytes / @sizeOf(TTEntry)));
 
@@ -228,7 +200,7 @@ pub fn setHashSize(mb: usize) !void {
 
 fn ensureTable() void {
     if (tt.len != 0) return;
-    setHashSize(DEFAULT_HASH_MB) catch {};
+    setHashSize(constants.DEFAULT_HASH_MB) catch {};
 }
 
 fn ttProbe(key: u64, depth: u8, alpha: i32, beta: i32, ply: u8) ?struct {
@@ -247,9 +219,9 @@ fn ttProbe(key: u64, depth: u8, alpha: i32, beta: i32, ply: u8) ?struct {
     }
 
     var score = entry.score;
-    if (score > MATE_SCORE - MAX_PLY) {
+    if (score > constants.MATE_SCORE - constants.MAX_PLY) {
         score -= @as(i32, ply);
-    } else if (score < -MATE_SCORE + MAX_PLY) {
+    } else if (score < -constants.MATE_SCORE + constants.MAX_PLY) {
         score += @as(i32, ply);
     }
 
@@ -268,9 +240,9 @@ fn ttStore(key: u64, depth: u8, score_in: i32, bound: Bound, best_move: Move, pl
     if (entry.used and entry.key == key and entry.depth > depth) return;
 
     var score = score_in;
-    if (score > MATE_SCORE - MAX_PLY) {
+    if (score > constants.MATE_SCORE - constants.MAX_PLY) {
         score += @as(i32, ply);
-    } else if (score < -MATE_SCORE + MAX_PLY) {
+    } else if (score < -constants.MATE_SCORE + constants.MAX_PLY) {
         score -= @as(i32, ply);
     }
 
@@ -302,7 +274,7 @@ fn sideIndex(board: *const Board) usize {
 fn updateHistory(side: usize, move: Move, delta: i32) void {
     const slot = &history[side][move.from().index()][move.to().index()];
     const magnitude: i32 = if (delta < 0) -delta else delta;
-    slot.* += delta - @divTrunc(slot.* * magnitude, HISTORY_LIMIT);
+    slot.* += delta - @divTrunc(slot.* * magnitude, constants.HISTORY_LIMIT);
 }
 
 fn recordQuietCutoff(
@@ -332,12 +304,12 @@ fn evaluate(board: *const Board) i32 {
 
 fn victimValue(board: *const Board, move: Move) i32 {
     if (move.typeOf(MoveType) == .en_passant) {
-        return PIECE_VALUES[PieceType.pawn.index()];
+        return constants.PIECE_VALUES[PieceType.pawn.index()];
     }
 
     const victim = board.at(Piece, move.to());
     if (victim == .none) return 0;
-    return PIECE_VALUES[victim.asType().index()];
+    return constants.PIECE_VALUES[victim.asType().index()];
 }
 
 fn mvvLvaScore(board: *const Board, move: Move) i32 {
@@ -350,7 +322,7 @@ fn mvvLvaScore(board: *const Board, move: Move) i32 {
     };
 
     const attacker_type = board.at(Piece, move.from()).asType();
-    return PIECE_VALUES[victim_type.index()] * 10 - PIECE_VALUES[attacker_type.index()];
+    return constants.PIECE_VALUES[victim_type.index()] * 10 - constants.PIECE_VALUES[attacker_type.index()];
 }
 
 fn scoreMoves(board: *const Board, moves: []Move, tt_move: ?Move, ply: u8) void {
@@ -359,19 +331,19 @@ fn scoreMoves(board: *const Board, moves: []Move, tt_move: ?Move, ply: u8) void 
     for (moves) |*move| {
         if (tt_move) |transposition_move| {
             if (sameMove(move.*, transposition_move)) {
-                move.score = SCORE_TT;
+                move.score = constants.SCORE_TT;
                 continue;
             }
         }
 
         if (isPromotion(move.*)) {
-            move.score = SCORE_PROMOTION + mvvLvaScore(board, move.*);
+            move.score = constants.SCORE_PROMOTION + mvvLvaScore(board, move.*);
         } else if (isCapture(board, move.*)) {
-            move.score = SCORE_CAPTURE + mvvLvaScore(board, move.*);
+            move.score = constants.SCORE_CAPTURE + mvvLvaScore(board, move.*);
         } else if (sameMove(move.*, killers[ply][0])) {
-            move.score = SCORE_KILLER_1;
+            move.score = constants.SCORE_KILLER_1;
         } else if (sameMove(move.*, killers[ply][1])) {
-            move.score = SCORE_KILLER_2;
+            move.score = constants.SCORE_KILLER_2;
         } else {
             move.score = history[side][move.from().index()][move.to().index()];
         }
@@ -402,14 +374,14 @@ fn quiesce(
     control: *SearchControl,
 ) i32 {
     nodes += 1;
-    if (control.stopped or (nodes % TIME_CHECK_INTERVAL == 0 and control.checkTime())) return 0;
+    if (control.stopped or (nodes % constants.TIME_CHECK_INTERVAL == 0 and control.checkTime())) return 0;
 
-    if (ply >= MAX_PLY) return evaluate(board);
+    if (ply >= constants.MAX_PLY) return evaluate(board);
 
     var alpha = alpha_in;
     const in_check = board.inCheck(.{});
 
-    var best_score: i32 = -INFINITE;
+    var best_score: i32 = -constants.INFINITE;
     if (!in_check) {
         const stand_pat = evaluate(board);
         if (stand_pat >= beta) return stand_pat;
@@ -417,14 +389,14 @@ fn quiesce(
         best_score = stand_pat;
         alpha = @max(alpha, stand_pat);
 
-        const max_capture_gain = PIECE_VALUES[PieceType.queen.index()] + DELTA_MARGIN;
+        const max_capture_gain = constants.PIECE_VALUES[PieceType.queen.index()] + constants.DELTA_MARGIN;
         if (stand_pat + max_capture_gain < alpha) return stand_pat;
     }
 
     var moves = movegen.Movelist{};
     movegen.legalmoves(board, &moves, .{});
     if (moves.size == 0) {
-        if (in_check) return -MATE_SCORE + @as(i32, ply);
+        if (in_check) return -constants.MATE_SCORE + @as(i32, ply);
         return 0;
     }
 
@@ -439,7 +411,7 @@ fn quiesce(
 
         if (!in_check) {
             const victim = victimValue(board, move);
-            if (best_score + victim + DELTA_MARGIN < alpha) continue;
+            if (best_score + victim + constants.DELTA_MARGIN < alpha) continue;
         }
 
         board.makeMove(move, .{});
@@ -464,7 +436,7 @@ fn negamax(
     ply: u8,
     control: *SearchControl,
 ) i32 {
-    if (ply >= MAX_PLY) return evaluate(board);
+    if (ply >= constants.MAX_PLY) return evaluate(board);
 
     const in_check = board.inCheck(.{});
 
@@ -478,7 +450,7 @@ fn negamax(
     if (depth == 0) return quiesce(board, alpha_in, beta_in, ply, control);
 
     nodes += 1;
-    if (control.stopped or (nodes % TIME_CHECK_INTERVAL == 0 and control.checkTime())) return 0;
+    if (control.stopped or (nodes % constants.TIME_CHECK_INTERVAL == 0 and control.checkTime())) return 0;
 
     var alpha = alpha_in;
     const beta = beta_in;
@@ -494,7 +466,7 @@ fn negamax(
     var moves = movegen.Movelist{};
     movegen.legalmoves(board, &moves, .{});
     if (moves.size == 0) {
-        if (in_check) return -MATE_SCORE + @as(i32, ply);
+        if (in_check) return -constants.MATE_SCORE + @as(i32, ply);
         return 0;
     }
     if (fifty_move_draw) return 0;
@@ -502,7 +474,7 @@ fn negamax(
     const move_slice = moves.moves[0..moves.size];
     scoreMoves(board, move_slice, tt_move, ply);
 
-    var best_score: i32 = -INFINITE;
+    var best_score: i32 = -constants.INFINITE;
     var best_move: Move = Move.init();
     const original_alpha = alpha;
 
@@ -596,7 +568,7 @@ fn searchRoot(
 
     if (moves.size == 0) {
         if (board.inCheck(.{})) {
-            return .{ .score = -MATE_SCORE, .best_move = Move.init(), .stopped = false };
+            return .{ .score = -constants.MATE_SCORE, .best_move = Move.init(), .stopped = false };
         }
         return .{ .score = 0, .best_move = Move.init(), .stopped = false };
     }
@@ -605,7 +577,7 @@ fn searchRoot(
     scoreMoves(board, move_slice, previous_best, 0);
 
     var best_move = move_slice[0];
-    var best_score = -INFINITE;
+    var best_score = -constants.INFINITE;
     var alpha = alpha_in;
 
     var index: usize = 0;
@@ -698,10 +670,10 @@ fn printInfo(
     const allocator = std.heap.page_allocator;
 
     var score_buf: [32]u8 = undefined;
-    const score_result = if (score > MATE_SCORE - MAX_PLY)
-        std.fmt.bufPrint(&score_buf, "mate {d}", .{@divTrunc(MATE_SCORE - score + 1, 2)})
-    else if (score < -MATE_SCORE + MAX_PLY)
-        std.fmt.bufPrint(&score_buf, "mate {d}", .{-@divTrunc(MATE_SCORE + score + 1, 2)})
+    const score_result = if (score > constants.MATE_SCORE - constants.MAX_PLY)
+        std.fmt.bufPrint(&score_buf, "mate {d}", .{@divTrunc(constants.MATE_SCORE - score + 1, 2)})
+    else if (score < -constants.MATE_SCORE + constants.MAX_PLY)
+        std.fmt.bufPrint(&score_buf, "mate {d}", .{-@divTrunc(constants.MATE_SCORE + score + 1, 2)})
     else
         std.fmt.bufPrint(&score_buf, "cp {d}", .{score});
     const score_text = score_result catch return;
@@ -722,7 +694,7 @@ fn printInfo(
     ) catch return;
     var len = head.len;
 
-    var pv: [MAX_PV_LENGTH]Move = undefined;
+    var pv: [constants.MAX_PV_LENGTH]Move = undefined;
     const pv_len = collectPv(board, first_move, &pv);
     for (pv[0..pv_len]) |pv_move| {
         const text = water_uci.moveToUci(allocator, pv_move, false) catch break;
@@ -790,7 +762,7 @@ pub fn search(
     var root_moves = movegen.Movelist{};
     movegen.legalmoves(board, &root_moves, .{});
     if (root_moves.size == 0) {
-        if (board.inCheck(.{})) result.score = -MATE_SCORE;
+        if (board.inCheck(.{})) result.score = -constants.MATE_SCORE;
         result.elapsed_ns = control.elapsedNs();
         return result;
     }
@@ -803,12 +775,12 @@ pub fn search(
 
         if (depth > 1 and deadline_ns != 0 and control.elapsedNs() > deadline_ns / 2) break;
 
-        var alpha: i32 = -INFINITE;
-        var beta: i32 = INFINITE;
-        var window: i32 = ASPIRATION_DELTA;
-        if (depth >= ASPIRATION_START_DEPTH) {
-            alpha = @max(-INFINITE, result.score - window);
-            beta = @min(INFINITE, result.score + window);
+        var alpha: i32 = -constants.INFINITE;
+        var beta: i32 = constants.INFINITE;
+        var window: i32 = constants.ASPIRATION_DELTA;
+        if (depth >= constants.ASPIRATION_START_DEPTH) {
+            alpha = @max(-constants.INFINITE, result.score - window);
+            beta = @min(constants.INFINITE, result.score + window);
         }
 
         var root: RootResult = undefined;
@@ -816,11 +788,11 @@ pub fn search(
             root = searchRoot(board, depth, previous_best, alpha, beta, &control);
             if (root.stopped or control.stopped) break :iterations;
 
-            if (root.score <= alpha and alpha > -INFINITE) {
-                alpha = if (alpha - window <= -MATE_SCORE) -INFINITE else alpha - window;
+            if (root.score <= alpha and alpha > -constants.INFINITE) {
+                alpha = if (alpha - window <= -constants.MATE_SCORE) -constants.INFINITE else alpha - window;
                 window *= 2;
-            } else if (root.score >= beta and beta < INFINITE) {
-                beta = if (beta + window >= MATE_SCORE) INFINITE else beta + window;
+            } else if (root.score >= beta and beta < constants.INFINITE) {
+                beta = if (beta + window >= constants.MATE_SCORE) constants.INFINITE else beta + window;
                 window *= 2;
             } else {
                 break;

@@ -4,8 +4,7 @@ const Board = @import("third_party/water/board/board.zig").Board;
 const movegen = @import("third_party/water/movegen/movegen.zig");
 const water_uci = @import("third_party/water/core/uci.zig");
 const search = @import("search.zig");
-
-const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+const constants = @import("constants.zig");
 
 const TimeControl = struct {
     wtime: ?u64 = null,
@@ -122,11 +121,11 @@ fn dispatch(line: []const u8, board: *Board, writer: *std.Io.Writer, output_mute
         try writeLocked(
             writer,
             output_mutex,
-            "id name Artemisia\n" ++
-                "id author Abolfazl Malekpour\n" ++
+            "id name " ++ constants.ENGINE_NAME ++ "\n" ++
+                "id author " ++ constants.ENGINE_AUTHOR ++ "\n" ++
                 std.fmt.comptimePrint(
                     "option name Hash type spin default {d} min {d} max {d}\n",
-                    .{ search.DEFAULT_HASH_MB, search.MIN_HASH_MB, search.MAX_HASH_MB },
+                    .{ constants.DEFAULT_HASH_MB, constants.MIN_HASH_MB, constants.MAX_HASH_MB },
                 ) ++
                 "option name Clear Hash type button\n" ++
                 "uciok\n",
@@ -200,7 +199,7 @@ fn startGo(
         } else if (std.mem.eql(u8, tok, "depth")) {
             if (tokens.next()) |s| {
                 if (std.fmt.parseInt(u8, s, 10)) |parsed| {
-                    tc.depth = @max(1, @min(64, parsed));
+                    tc.depth = @max(1, @min(constants.MAX_SEARCH_DEPTH, parsed));
                 } else |_| {
                     tc.depth = null;
                 }
@@ -223,7 +222,7 @@ fn startGo(
     const is_white = board.side_to_move == .white;
     const has_clock_for_side = if (is_white) tc.wtime != null else tc.btime != null;
     const has_time_control = has_clock_for_side or tc.movetime != null;
-    const max_depth: u8 = if (infinite) 255 else tc.depth orelse if (has_time_control) 64 else 5;
+    const max_depth: u8 = if (infinite) constants.INFINITE_DEPTH else tc.depth orelse if (has_time_control) constants.MAX_SEARCH_DEPTH else constants.DEFAULT_DEPTH;
     const allocated_ms = if (infinite) 0 else computeTimeMs(tc, board);
 
     active.* = .{
@@ -251,13 +250,13 @@ fn computeTimeMs(tc: TimeControl, board: *const Board) u64 {
     const my_time = my_time_opt orelse return 0;
     if (my_time == 0) return 1;
 
-    const moves_to_go = if (tc.movestogo) |n| (if (n > 0) n else 30) else 30;
+    const moves_to_go = if (tc.movestogo) |n| (if (n > 0) n else constants.DEFAULT_MOVES_TO_GO) else constants.DEFAULT_MOVES_TO_GO;
 
     var alloc = my_time / moves_to_go +| my_inc;
-    const max_safe = my_time - my_time / 5;
+    const max_safe = my_time - my_time / constants.TIME_RESERVE_DIVISOR;
 
-    alloc = @max(alloc, @min(10, my_time));
-    alloc = @min(alloc, 15000);
+    alloc = @max(alloc, @min(constants.MIN_MOVE_TIME_MS, my_time));
+    alloc = @min(alloc, constants.MAX_MOVE_TIME_MS);
     alloc = @min(alloc, max_safe);
 
     return @max(1, alloc);
@@ -313,7 +312,7 @@ fn handlePosition(line: []const u8, board: *Board) !void {
     var halfmove: u16 = 0;
 
     if (std.mem.eql(u8, mode, "startpos")) {
-        const success = try board.setFen(START_FEN, false);
+        const success = try board.setFen(constants.START_FEN, false);
         if (!success) return error.InvalidFen;
     } else if (std.mem.eql(u8, mode, "fen")) {
         var fen_buf: [256]u8 = undefined;
@@ -345,7 +344,7 @@ fn handlePosition(line: []const u8, board: *Board) !void {
         return;
     }
 
-    search.historyReset(board.key, halfmove);
+    search.resetHistory(board.key, halfmove);
 
     if (tokens.next()) |tok| {
         if (std.mem.eql(u8, tok, "moves")) {
@@ -375,5 +374,5 @@ fn applyMove(board: *Board, uci: []const u8) !void {
 
     const irreversible = search.isIrreversible(board, parsed);
     board.makeMove(parsed, .{});
-    search.historyPush(board.key, irreversible);
+    search.pushToHistory(board.key, irreversible);
 }
