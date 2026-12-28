@@ -63,7 +63,7 @@ There's a lot missing, a lot to do, and any help is very welcome. 😭 I have so
 
 ## Acknowledgements
 
-Board representation and move generation use are handled by [**water**](https://github.com/trevorswan11/water).
+Board representation and move generation are handled by [**water**](https://github.com/trevorswan11/water).
 
 ## Why Artemisia?
 

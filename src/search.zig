@@ -345,7 +345,8 @@ fn scoreMoves(board: *const Board, moves: []Move, tt_move: ?Move, ply: u8) void 
         } else if (sameMove(move.*, killers[ply][1])) {
             move.score = constants.SCORE_KILLER_2;
         } else {
-            move.score = history[side][move.from().index()][move.to().index()];
+            const slot = &history[side][move.from().index()][move.to().index()];
+            move.score = slot.*;
         }
     }
 }

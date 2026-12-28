@@ -5,6 +5,7 @@ const movegen = @import("third_party/water/movegen/movegen.zig");
 const water_uci = @import("third_party/water/core/uci.zig");
 const search = @import("search.zig");
 const constants = @import("constants.zig");
+const evaluation = @import("evaluation.zig");
 
 const TimeControl = struct {
     wtime: ?u64 = null,
@@ -138,6 +139,13 @@ fn dispatch(line: []const u8, board: *Board, writer: *std.Io.Writer, output_mute
         try handlePosition(line, board);
     } else if (std.mem.startsWith(u8, line, "setoption ")) {
         try handleSetOption(line);
+    } else if (std.mem.eql(u8, line, "evalbench")) {
+        var timer = try std.time.Timer.start();
+        for (0..10_000_000) |_| {
+            std.mem.doNotOptimizeAway(board);
+            std.mem.doNotOptimizeAway(evaluation.evaluate(board));
+        }
+        std.debug.print("eval: {d} ns\n", .{timer.read() / 10_000_000});
     }
     return false;
 }
