@@ -15,6 +15,7 @@ const water_uci = @import("third_party/water/core/uci.zig");
 
 const evaluation = @import("evaluation.zig");
 const constants = @import("constants.zig");
+const mvvlva = @import("move_ordering/mvvlva.zig");
 
 const std = @import("std");
 
@@ -302,29 +303,6 @@ fn evaluate(board: *const Board) i32 {
     return evaluation.evaluate(board);
 }
 
-fn victimValue(board: *const Board, move: Move) i32 {
-    if (move.typeOf(MoveType) == .en_passant) {
-        return constants.PIECE_VALUES[PieceType.pawn.index()];
-    }
-
-    const victim = board.at(Piece, move.to());
-    if (victim == .none) return 0;
-    return constants.PIECE_VALUES[victim.asType().index()];
-}
-
-fn mvvLvaScore(board: *const Board, move: Move) i32 {
-    const victim_type: PieceType = if (move.typeOf(MoveType) == .en_passant)
-        .pawn
-    else blk: {
-        const victim = board.at(Piece, move.to());
-        if (victim == .none) return 0;
-        break :blk victim.asType();
-    };
-
-    const attacker_type = board.at(Piece, move.from()).asType();
-    return constants.PIECE_VALUES[victim_type.index()] * 10 - constants.PIECE_VALUES[attacker_type.index()];
-}
-
 fn scoreMoves(board: *const Board, moves: []Move, tt_move: ?Move, ply: u8) void {
     const side = sideIndex(board);
 
@@ -337,9 +315,9 @@ fn scoreMoves(board: *const Board, moves: []Move, tt_move: ?Move, ply: u8) void 
         }
 
         if (isPromotion(move.*)) {
-            move.score = constants.SCORE_PROMOTION + mvvLvaScore(board, move.*);
+            move.score = constants.SCORE_PROMOTION + mvvlva.mvvLvaScore(board, move.*);
         } else if (isCapture(board, move.*)) {
-            move.score = constants.SCORE_CAPTURE + mvvLvaScore(board, move.*);
+            move.score = constants.SCORE_CAPTURE + mvvlva.mvvLvaScore(board, move.*);
         } else if (sameMove(move.*, killers[ply][0])) {
             move.score = constants.SCORE_KILLER_1;
         } else if (sameMove(move.*, killers[ply][1])) {
@@ -353,7 +331,7 @@ fn scoreMoves(board: *const Board, moves: []Move, tt_move: ?Move, ply: u8) void 
 
 fn scoreCaptures(board: *const Board, moves: []Move) void {
     for (moves) |*move| {
-        move.score = mvvLvaScore(board, move.*);
+        move.score = mvvlva.mvvLvaScore(board, move.*);
     }
 }
 
@@ -408,10 +386,10 @@ fn quiesce(
     while (index < move_slice.len) : (index += 1) {
         const move = pickMove(move_slice, index);
 
-        if (!in_check and !isCapture(board, move)) continue;
+        if (!in_check and !isCapture(board, move) and !isPromotion(move)) continue;
 
         if (!in_check) {
-            const victim = victimValue(board, move);
+            const victim = mvvlva.victimValue(board, move);
             if (best_score + victim + constants.DELTA_MARGIN < alpha) continue;
         }
 

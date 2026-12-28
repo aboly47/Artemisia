@@ -1,83 +1,46 @@
-// The evaluation of the artemisia engine lives here
-// for now, its HCE, but I will use this to generate cheap training data for an nnue.
+// The evaluation of the Artemisia engine lives here.
+// For now, it's HCE, but I will use this to generate cheap training data for an NNUE.
 
 const Board = @import("third_party/water/board/board.zig").Board;
-const Piece = @import("third_party/water/core/piece.zig").Piece;
 const PieceType = @import("third_party/water/core/piece.zig").PieceType;
 const Square = @import("third_party/water/core/types.zig").Square;
 const attacks = @import("third_party/water/movegen/attacks.zig");
 
-// I should really start writing my own chess logic. i feel like such a cuck using water.
-
 const constants = @import("constants.zig");
 
-// this is a little confusing even to me, so correct me if I'm wrong on this, but:
 // Piece-square tables are stored rank 8 to rank 1, with files a to h.
-// Water's square indices run from a1=0 to h8=63. white's sqiares are vertically flipped to
+// Water's square indices run from a1=0 to h8=63. White's squares are vertically flipped to
 // match the table orientation; black's are not.
 // All values are centipawns from the perspective of the side owning the piece.
 
-fn piecePst(piece_type: PieceType) *const [64]i32 {
-    return switch (piece_type) {
-        .pawn => &constants.PST_PAWN,
-        .knight => &constants.PST_KNIGHT,
-        .bishop => &constants.PST_BISHOP,
-        .rook => &constants.PST_ROOK,
-        .queen => &constants.PST_QUEEN,
-        .king => &constants.PST_KING_MG,
-        .none => unreachable,
-    };
-}
+// Accumulates all intermediate evaluation data in a single pass over the mailbox.
+const EvalState = struct {
+    score: i32 = 0,
+    phase: i32 = 0,
+    minors: u32 = 0,
+    has_pawn_or_major: bool = false,
+    bishops: [2]i32 = .{ 0, 0 },
+    king_table_index: [2]usize = .{ 0, 0 },
+    king_square: [2]usize = .{ 0, 0 },
+    pawn_count: [2][8]i32 = .{ [_]i32{0} ** 8, [_]i32{0} ** 8 },
+    pawn_max_rank: [2][8]i32 = .{ [_]i32{-1} ** 8, [_]i32{-1} ** 8 },
+    pawn_min_rank: [2][8]i32 = .{ [_]i32{8} ** 8, [_]i32{8} ** 8 },
+    pawn_squares: [2][8]u8 = .{ [_]u8{0} ** 8, [_]u8{0} ** 8 },
+    pawn_total: [2]usize = .{ 0, 0 },
+    attacked: [2]u64 = .{ 0, 0 },
+    attackers: [2]i32 = .{ 0, 0 },
+    attack_units: [2]i32 = .{ 0, 0 },
+    heavy_pieces: [2]i32 = .{ 0, 0 },
+    undeveloped: [2]i32 = .{ 0, 0 },
+    queen_out: [2]bool = .{ false, false },
+};
 
-fn flipRank(square: Square) usize {
-    return square.index() ^ 56;
-}
-
-// calculating the gamephase. starting position phase: 24, queens are worth 4, rooks 2, and bishops/knights 1.
-// pawns and kings don't count.
-
-fn gamePhase(board: *const Board) i32 {
-    var phase: i32 = 0;
-
-    for (board.mailbox) |piece| {
-        if (piece == .none) continue;
-        phase += switch (piece.asType()) {
-            .pawn, .king, .none => 0,
-            .knight, .bishop => 1,
-            .rook => 2,
-            .queen => 4,
-        };
-    }
-
-    return @min(phase, constants.MAX_GAME_PHASE);
-}
-
-// returns eval from white's perspective, computed in a single pass over the mailbox according to the below terms:
-// material, piece-square tables (with the king tapered by the game phase),
-// passed pawns, doubled and isolated pawns, the almighty bishop pair,
-// development, tempo, king safety, mobility and piece activity.
-// also returns 0 for dead-drawn material (K vs K, or K + a single minor piece vs K).
-
-pub fn evaluateWhite(board: *const Board) i32 {
-    var score: i32 = 0;
-    var phase: i32 = 0;
-    var minors: u32 = 0;
-    var has_pawn_or_major_piece = false;
-
-    var bishops = [2]i32{ 0, 0 };
-    var king_table_index = [2]usize{ 0, 0 };
-    var king_square = [2]usize{ 0, 0 };
-
-    var pawn_count = [2][8]i32{ [_]i32{0} ** 8, [_]i32{0} ** 8 };
-    var pawn_max_rank = [2][8]i32{ [_]i32{-1} ** 8, [_]i32{-1} ** 8 };
-    var pawn_min_rank = [2][8]i32{ [_]i32{8} ** 8, [_]i32{8} ** 8 };
-    var pawn_squares: [2][8]u8 = undefined;
-    var pawn_total = [2]usize{ 0, 0 };
+fn buildEvalState(board: *const Board) EvalState {
+    var state: EvalState = .{};
 
     const occupied = board.occ();
     const own = [2]u64{ board.us(.white).bits, board.us(.black).bits };
     const pawns = [2]u64{ board.pieces(.white, .pawn).bits, board.pieces(.black, .pawn).bits };
-    const bishop_bb = [2]u64{ board.pieces(.white, .bishop).bits, board.pieces(.black, .bishop).bits };
     const king_bb = [2]u64{ board.pieces(.white, .king).bits, board.pieces(.black, .king).bits };
 
     const file_a: u64 = 0x0101010101010101;
@@ -89,26 +52,21 @@ pub fn evaluateWhite(board: *const Board) i32 {
         ((pawns[1] >> 7) & ~file_a) | ((pawns[1] >> 9) & ~file_h),
     };
 
-    // the king ring, stretched one rank forward.
+    // Pawn attacks must be included in the attack map.
+    state.attacked[0] |= pawn_attacks[0];
+    state.attacked[1] |= pawn_attacks[1];
+
     var king_zone: [2]u64 = undefined;
     for (0..2) |c| {
         const ring = attacks.king(board.kingSq(if (c == 0) .white else .black)).bits | king_bb[c];
         king_zone[c] = ring | (if (c == 0) ring << 8 else ring >> 8);
     }
 
-    var attacked = pawn_attacks;
-    var attackers = [2]i32{ 0, 0 };
-    var attack_units = [2]i32{ 0, 0 };
-    var heavy_pieces = [2]i32{ 0, 0 };
-    var undeveloped = [2]i32{ 0, 0 };
-    var queen_out = [2]bool{ false, false };
-
     for (board.mailbox, 0..) |piece, index| {
         if (piece == .none) continue;
 
         const c: usize = if (piece.color() == .white) 0 else 1;
         const sign: i32 = if (c == 0) 1 else -1;
-        // white squares are flipped vertically to match the table layout.
         const ti: usize = if (c == 1) index else index ^ 56;
 
         const enemy: usize = 1 - c;
@@ -119,145 +77,152 @@ pub fn evaluateWhite(board: *const Board) i32 {
 
         switch (piece.asType()) {
             .pawn => {
-                has_pawn_or_major_piece = true;
-                score += sign * (constants.PIECE_VALUES[PieceType.pawn.index()] + constants.PST_PAWN[ti]);
+                state.has_pawn_or_major = true;
+                state.score += sign * (constants.PIECE_VALUES[PieceType.pawn.index()] + constants.PST_PAWN[ti]);
 
                 const file: usize = index & 7;
                 const rank: i32 = @intCast(index >> 3);
-                pawn_count[c][file] += 1;
-                pawn_max_rank[c][file] = @max(pawn_max_rank[c][file], rank);
-                pawn_min_rank[c][file] = @min(pawn_min_rank[c][file], rank);
-                if (pawn_total[c] < 8) {
-                    pawn_squares[c][pawn_total[c]] = @intCast(index);
-                    pawn_total[c] += 1;
+                state.pawn_count[c][file] += 1;
+                state.pawn_max_rank[c][file] = @max(state.pawn_max_rank[c][file], rank);
+                state.pawn_min_rank[c][file] = @min(state.pawn_min_rank[c][file], rank);
+                if (state.pawn_total[c] < 8) {
+                    state.pawn_squares[c][state.pawn_total[c]] = @intCast(index);
+                    state.pawn_total[c] += 1;
                 }
             },
             .knight => {
-                phase += 1;
-                minors += 1;
-                score += sign * (constants.PIECE_VALUES[PieceType.knight.index()] + constants.PST_KNIGHT[ti]);
+                state.phase += 1;
+                state.minors += 1;
+                state.score += sign * (constants.PIECE_VALUES[PieceType.knight.index()] + constants.PST_KNIGHT[ti]);
 
                 const moves = attacks.knight(square).bits;
-                attacked[c] |= moves;
+                state.attacked[c] |= moves;
                 const mobility: i32 = @popCount(moves & ~own[c] & ~pawn_attacks[enemy]);
-                score += sign * (mobility - 4) * constants.KNIGHT_MOBILITY;
+                state.score += sign * (mobility - 4) * constants.KNIGHT_MOBILITY;
                 if (moves & king_zone[enemy] != 0) {
-                    attackers[enemy] += 1;
-                    attack_units[enemy] += 2;
+                    state.attackers[enemy] += 1;
+                    state.attack_units[enemy] += 2;
                 }
 
-                if (index == home + 1 or index == home + 6) undeveloped[c] += 1;
+                if (index == home + 1 or index == home + 6) state.undeveloped[c] += 1;
 
-                // outpost: pawn defended, and no enemy pawn can ever chase it away.
                 if (rel_rank >= 3 and rel_rank <= 5 and pawn_attacks[c] & (@as(u64, 1) << @intCast(index)) != 0) {
                     const adjacent = ((file_mask << 1) & ~file_a) | ((file_mask >> 1) & ~file_h);
                     const ahead = if (c == 0)
                         ~@as(u64, 0) << @intCast((index | 7) + 1)
                     else
                         (@as(u64, 1) << @intCast(index & 56)) - 1;
-                    if (pawns[enemy] & adjacent & ahead == 0) score += sign * constants.KNIGHT_OUTPOST_BONUS;
+                    if (pawns[enemy] & adjacent & ahead == 0) state.score += sign * constants.KNIGHT_OUTPOST_BONUS;
                 }
             },
             .bishop => {
-                phase += 1;
-                minors += 1;
-                bishops[c] += 1;
-                score += sign * (constants.PIECE_VALUES[PieceType.bishop.index()] + constants.PST_BISHOP[ti]);
+                state.phase += 1;
+                state.minors += 1;
+                state.bishops[c] += 1;
+                state.score += sign * (constants.PIECE_VALUES[PieceType.bishop.index()] + constants.PST_BISHOP[ti]);
 
                 const moves = attacks.bishop(square, occupied).bits;
-                attacked[c] |= moves;
+                state.attacked[c] |= moves;
                 const mobility: i32 = @popCount(moves & ~own[c] & ~pawn_attacks[enemy]);
-                score += sign * (mobility - 6) * constants.BISHOP_MOBILITY;
+                state.score += sign * (mobility - 6) * constants.BISHOP_MOBILITY;
                 if (moves & king_zone[enemy] != 0) {
-                    attackers[enemy] += 1;
-                    attack_units[enemy] += 2;
+                    state.attackers[enemy] += 1;
+                    state.attack_units[enemy] += 2;
                 }
 
-                if (index == home + 2 or index == home + 5) undeveloped[c] += 1;
+                if (index == home + 2 or index == home + 5) state.undeveloped[c] += 1;
 
-                // bad bishop: own pawns stuck on its color.
                 const same_color = if (light_squares & (@as(u64, 1) << @intCast(index)) != 0) light_squares else ~light_squares;
                 const blocking: i32 = @popCount(pawns[c] & same_color);
-                score -= sign * blocking * constants.BAD_BISHOP_PENALTY;
+                state.score -= sign * blocking * constants.BAD_BISHOP_PENALTY;
             },
             .rook => {
-                phase += 2;
-                has_pawn_or_major_piece = true;
-                heavy_pieces[c] += 1;
-                score += sign * (constants.PIECE_VALUES[PieceType.rook.index()] + constants.PST_ROOK[ti]);
+                state.phase += 2;
+                state.has_pawn_or_major = true;
+                state.heavy_pieces[c] += 1;
+                state.score += sign * (constants.PIECE_VALUES[PieceType.rook.index()] + constants.PST_ROOK[ti]);
 
                 const moves = attacks.rook(square, occupied).bits;
-                attacked[c] |= moves;
+                state.attacked[c] |= moves;
                 const mobility: i32 = @popCount(moves & ~own[c] & ~pawn_attacks[enemy]);
-                score += sign * (mobility - 7) * constants.ROOK_MOBILITY;
+                state.score += sign * (mobility - 7) * constants.ROOK_MOBILITY;
                 if (moves & king_zone[enemy] != 0) {
-                    attackers[enemy] += 1;
-                    attack_units[enemy] += 3;
+                    state.attackers[enemy] += 1;
+                    state.attack_units[enemy] += 3;
                 }
 
                 if (pawns[c] & file_mask == 0) {
-                    score += sign * if (pawns[enemy] & file_mask == 0)
+                    state.score += sign * if (pawns[enemy] & file_mask == 0)
                         constants.ROOK_OPEN_FILE_BONUS
                     else
                         constants.ROOK_SEMI_OPEN_FILE_BONUS;
                 }
-                if (rel_rank == 6) score += sign * constants.ROOK_SEVENTH_BONUS;
+                if (rel_rank == 6) state.score += sign * constants.ROOK_SEVENTH_BONUS;
             },
             .queen => {
-                phase += 4;
-                has_pawn_or_major_piece = true;
-                heavy_pieces[c] += 1;
-                score += sign * (constants.PIECE_VALUES[PieceType.queen.index()] + constants.PST_QUEEN[ti]);
+                state.phase += 4;
+                state.has_pawn_or_major = true;
+                state.heavy_pieces[c] += 1;
+                state.score += sign * (constants.PIECE_VALUES[PieceType.queen.index()] + constants.PST_QUEEN[ti]);
 
                 const moves = attacks.queen(square, occupied).bits;
-                attacked[c] |= moves;
+                state.attacked[c] |= moves;
                 const mobility: i32 = @popCount(moves & ~own[c] & ~pawn_attacks[enemy]);
-                score += sign * (mobility - 13) * constants.QUEEN_MOBILITY;
+                state.score += sign * (mobility - 13) * constants.QUEEN_MOBILITY;
                 if (moves & king_zone[enemy] != 0) {
-                    attackers[enemy] += 1;
-                    attack_units[enemy] += 5;
+                    state.attackers[enemy] += 1;
+                    state.attack_units[enemy] += 5;
                 }
 
-                if (index != home + 3) queen_out[c] = true;
+                if (index != home + 3) state.queen_out[c] = true;
             },
             .king => {
-                king_table_index[c] = ti;
-                king_square[c] = index;
-                attacked[c] |= attacks.king(square).bits;
+                state.king_table_index[c] = ti;
+                state.king_square[c] = index;
+                state.attacked[c] |= attacks.king(square).bits;
             },
             .none => {},
         }
     }
 
-    // insufficient material check: no pawns/rooks/queens and at most one minor.
-    if (!has_pawn_or_major_piece and minors <= 1) return 0;
+    return state;
+}
 
-    // Tapered king placement.
-    phase = @min(phase, constants.MAX_GAME_PHASE);
+fn evaluateKingPlacement(state: *const EvalState) i32 {
+    var king_score: i32 = 0;
+    const phase = @min(state.phase, constants.MAX_GAME_PHASE);
     for (0..2) |c| {
-        const ti = king_table_index[c];
+        const ti = state.king_table_index[c];
         const value = @divTrunc(
             constants.PST_KING_MG[ti] * phase + constants.PST_KING_EG[ti] * (constants.MAX_GAME_PHASE - phase),
             constants.MAX_GAME_PHASE,
         );
-        score += if (c == 0) value else -value;
+        king_score += if (c == 0) value else -value;
     }
+    return king_score;
+}
 
-    // development, which only really matters while pieces are still on the board.
+fn evaluateDevelopment(state: *const EvalState) i32 {
+    var dev_score: i32 = 0;
     for (0..2) |c| {
         const sign: i32 = if (c == 0) 1 else -1;
-        var penalty = undeveloped[c] * constants.UNDEVELOPED_PENALTY;
-        if (queen_out[c] and undeveloped[c] >= 2) penalty += constants.EARLY_QUEEN_PENALTY;
+        var penalty = state.undeveloped[c] * constants.UNDEVELOPED_PENALTY;
+        if (state.queen_out[c] and state.undeveloped[c] >= 2) penalty += constants.EARLY_QUEEN_PENALTY;
 
-        score -= sign * @divTrunc(penalty * phase, constants.MAX_GAME_PHASE);
+        dev_score -= sign * @divTrunc(penalty * state.phase, constants.MAX_GAME_PHASE);
     }
+    return dev_score;
+}
 
-    // king safety.
+fn evaluateKingSafety(state: *const EvalState, board: *const Board, pawns: [2]u64, bishop_bb: [2]u64) i32 {
+    var safety_score: i32 = 0;
+    const file_a: u64 = 0x0101010101010101;
+
     for (0..2) |c| {
         const sign: i32 = if (c == 0) 1 else -1;
         const enemy: usize = 1 - c;
 
-        const ksq = king_square[c];
+        const ksq = state.king_square[c];
         const king_file = ksq & 7;
         const king_rank = ksq >> 3;
         const rel_rank: usize = if (c == 0) king_rank else 7 - king_rank;
@@ -274,7 +239,6 @@ pub fn evaluateWhite(board: *const Board) i32 {
             const file = maybe_file orelse continue;
             const file_mask = file_a << @intCast(file);
 
-            // open and semi-open files next to the king.
             if (pawns[c] & file_mask == 0) {
                 safety -= constants.KING_SEMI_OPEN_FILE_PENALTY;
                 if (pawns[enemy] & file_mask == 0) safety -= constants.KING_OPEN_FILE_PENALTY;
@@ -287,7 +251,6 @@ pub fn evaluateWhite(board: *const Board) i32 {
             const close = @as(u64, 1) << @intCast(close_rank * 8 + file);
             const far = @as(u64, 1) << @intCast(far_rank * 8 + file);
 
-            // fianchetto: g3 + Bg2 (or b3 + Bb2) counts as an intact shield.
             const home_second: usize = if (c == 0) 8 else 48;
             const home_third: usize = if (c == 0) 16 else 40;
             const fianchetto = (file == 1 or file == 6) and
@@ -303,83 +266,109 @@ pub fn evaluateWhite(board: *const Board) i32 {
             }
         }
 
-        // a king that wandered up the board.
         if (rel_rank > 1) safety -= @as(i32, @intCast(rel_rank - 1)) * constants.EXPOSED_KING_PENALTY;
 
-        // luft: a castled king with a safe square off the back rank.
-        if (rel_rank == 0 and (king_file <= 2 or king_file >= 5) and heavy_pieces[enemy] > 0) {
+        if (rel_rank == 0 and (king_file <= 2 or king_file >= 5) and state.heavy_pieces[enemy] > 0) {
             const second_rank: u64 = if (c == 0) 0x000000000000FF00 else 0x00FF000000000000;
-            const escapes = attacks.king(Square.fromInt(usize, ksq)).bits & second_rank & ~own[c] & ~attacked[enemy];
+            const own_bits = board.us(if (c == 0) .white else .black).bits;
+            const escapes = attacks.king(Square.fromInt(usize, ksq)).bits & second_rank & ~own_bits & ~state.attacked[enemy];
             if (escapes != 0) safety += constants.LUFT_BONUS;
         }
 
-        // one attacker alone isn't much of an attack. two or more ramps up quadratically.
-        if (attackers[c] >= 2) {
-            safety -= @min(attack_units[c] * attack_units[c], constants.KING_ATTACK_MAX);
+        if (state.attackers[c] >= 2) {
+            safety -= @min(state.attack_units[c] * state.attack_units[c], constants.KING_ATTACK_MAX);
         }
 
-        score += sign * @divTrunc(safety * phase, constants.MAX_GAME_PHASE);
+        safety_score += sign * @divTrunc(safety * state.phase, constants.MAX_GAME_PHASE);
     }
+    return safety_score;
+}
 
-    // checking for the bishop pair.
-    if (bishops[0] >= 2) score += constants.BISHOP_PAIR_BONUS;
-    if (bishops[1] >= 2) score -= constants.BISHOP_PAIR_BONUS;
+fn evaluateBishopPair(state: *const EvalState) i32 {
+    var bishop_score: i32 = 0;
+    if (state.bishops[0] >= 2) bishop_score += constants.BISHOP_PAIR_BONUS;
+    if (state.bishops[1] >= 2) bishop_score -= constants.BISHOP_PAIR_BONUS;
+    return bishop_score;
+}
 
-    // checking the pawn structure.
+fn evaluatePawnStructure(state: *const EvalState) i32 {
+    var pawn_score: i32 = 0;
     for (0..2) |c| {
         const sign: i32 = if (c == 0) 1 else -1;
         const enemy: usize = 1 - c;
 
-        // doubled pawns are penalized for each extra pawn on a file.
         for (0..8) |file| {
-            if (pawn_count[c][file] > 1) {
-                score -= sign * constants.DOUBLED_PAWN_PENALTY * (pawn_count[c][file] - 1);
+            if (state.pawn_count[c][file] > 1) {
+                pawn_score -= sign * constants.DOUBLED_PAWN_PENALTY * (state.pawn_count[c][file] - 1);
             }
         }
 
-        for (pawn_squares[c][0..pawn_total[c]]) |sq| {
+        for (state.pawn_squares[c][0..state.pawn_total[c]]) |sq| {
             const file: usize = sq & 7;
             const rank: i32 = @intCast(sq >> 3);
 
             const left_file: ?usize = if (file > 0) file - 1 else null;
             const right_file: ?usize = if (file < 7) file + 1 else null;
 
-            // Isolated: no friendly pawns on adjacent files.
             var has_neighbor = false;
             if (left_file) |f| {
-                if (pawn_count[c][f] > 0) has_neighbor = true;
+                if (state.pawn_count[c][f] > 0) has_neighbor = true;
             }
             if (right_file) |f| {
-                if (pawn_count[c][f] > 0) has_neighbor = true;
+                if (state.pawn_count[c][f] > 0) has_neighbor = true;
             }
-            if (!has_neighbor) score -= sign * constants.ISOLATED_PAWN_PENALTY;
+            if (!has_neighbor) pawn_score -= sign * constants.ISOLATED_PAWN_PENALTY;
 
-            // Passed: no enemy pawn ahead on this or an adjacent file.
             var blocked = false;
             const files = [3]?usize{ left_file, file, right_file };
             for (files) |maybe_file| {
                 const f = maybe_file orelse continue;
-                if (pawn_count[enemy][f] == 0) continue;
+                if (state.pawn_count[enemy][f] == 0) continue;
                 if (c == 0) {
-                    if (pawn_max_rank[enemy][f] > rank) blocked = true;
+                    if (state.pawn_max_rank[enemy][f] > rank) blocked = true;
                 } else {
-                    if (pawn_min_rank[enemy][f] < rank) blocked = true;
+                    if (state.pawn_min_rank[enemy][f] < rank) blocked = true;
                 }
             }
             if (!blocked) {
                 const relative_rank: usize = @intCast(if (c == 0) rank else 7 - rank);
-                score += sign * constants.PASSED_PAWN_BONUS[relative_rank];
+                pawn_score += sign * constants.PASSED_PAWN_BONUS[relative_rank];
             }
         }
     }
-
-    score += if (board.side_to_move == .white) constants.TEMPO_BONUS else -constants.TEMPO_BONUS;
-
-    return score;
+    return pawn_score;
 }
 
-// since the negamax function needs it,
-// this function will return evaluation from side-to-move's perspective.
+fn evaluateTempo(board: *const Board) i32 {
+    return if (board.side_to_move == .white) constants.TEMPO_BONUS else -constants.TEMPO_BONUS;
+}
+
+// Returns eval from white's perspective, computed by aggregating specialized helper functions.
+// Also returns 0 for dead-drawn material (K vs K, or K + a single minor piece vs K).
+pub fn evaluateWhite(board: *const Board) i32 {
+    const state = buildEvalState(board);
+
+    // Insufficient material check: no pawns/rooks/queens and at most one minor.
+    if (!state.has_pawn_or_major and state.minors <= 1) return 0;
+
+    var total_score = state.score;
+
+    total_score += evaluateKingPlacement(&state);
+    total_score += evaluateDevelopment(&state);
+
+    const pawns = [2]u64{ board.pieces(.white, .pawn).bits, board.pieces(.black, .pawn).bits };
+    const bishop_bb = [2]u64{ board.pieces(.white, .bishop).bits, board.pieces(.black, .bishop).bits };
+    total_score += evaluateKingSafety(&state, board, pawns, bishop_bb);
+
+    total_score += evaluateBishopPair(&state);
+    total_score += evaluatePawnStructure(&state);
+    total_score += evaluateTempo(board);
+
+    return total_score;
+}
+
+// Since the negamax function needs it,
+// this function returns evaluation from side-to-move's perspective.
 pub fn evaluate(board: *const Board) i32 {
     const score = evaluateWhite(board);
     return if (board.side_to_move == .black) -score else score;
