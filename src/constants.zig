@@ -133,3 +133,28 @@ pub const DOUBLED_PAWN_PENALTY: i32 = 12;
 pub const ISOLATED_PAWN_PENALTY: i32 = 10;
 
 pub const MAX_GAME_PHASE: i32 = 24;
+
+pub const TEMPO_BONUS: i32 = 10;
+
+pub const UNDEVELOPED_PENALTY: i32 = 12;
+pub const EARLY_QUEEN_PENALTY: i32 = 20;
+
+pub const KNIGHT_MOBILITY: i32 = 4;
+pub const BISHOP_MOBILITY: i32 = 4;
+pub const ROOK_MOBILITY: i32 = 2;
+pub const QUEEN_MOBILITY: i32 = 1;
+
+pub const KNIGHT_OUTPOST_BONUS: i32 = 20;
+pub const BAD_BISHOP_PENALTY: i32 = 3;
+pub const ROOK_OPEN_FILE_BONUS: i32 = 25;
+pub const ROOK_SEMI_OPEN_FILE_BONUS: i32 = 12;
+pub const ROOK_SEVENTH_BONUS: i32 = 20;
+
+pub const SHIELD_PAWN_CLOSE: i32 = 12;
+pub const SHIELD_PAWN_FAR: i32 = 7;
+pub const FIANCHETTO_BONUS: i32 = 10;
+pub const LUFT_BONUS: i32 = 8;
+pub const KING_SEMI_OPEN_FILE_PENALTY: i32 = 12;
+pub const KING_OPEN_FILE_PENALTY: i32 = 10;
+pub const EXPOSED_KING_PENALTY: i32 = 25;
+pub const KING_ATTACK_MAX: i32 = 150;

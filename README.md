@@ -10,7 +10,7 @@ It's a work in progress. 😭
 ## Features
 
 **Search**
- 
+
 - Negamax with alpha-beta pruning and principal variation search
 - Iterative deepening with aspiration windows
 - Quiescence search with delta pruning
@@ -18,32 +18,32 @@ It's a work in progress. 😭
 - Late move reductions and check extensions
 - Transposition table with configurable size
 - Repetition and fifty-move rule detection
- 
+
 **Evaluation (HCE)**
- 
+
 - Material and piece-square tables
 - King placement tapered between middlegame and endgame
 - Passed, doubled and isolated pawns
 - Bishop pair
 - Basic insufficient material detection
- 
+
 The plan is to use this evaluation to generate cheap training data for an NNUE.
 
 ## Usage
- 
+
 Artemisia supports UCI, so you can load it into any UCI-compatible GUI or talk to it from a terminal:
- 
+
 ```
 uci
 position startpos moves e2e4 e7e5
 go movetime 1000
 ```
- 
+
 | Option | Default | Description |
 | --- | --- | --- |
 | `Hash` | 16 | Transposition table size in MB (1 to 4096) |
 | `Clear Hash` | | Clears the table and other saved search state |
- 
+
 `go` also accepts `depth`, `infinite`, the usual clock settings (`wtime`, `btime`, `winc`, `binc`, `movestogo`) and `perft <depth>`.
 
 ## TODO
