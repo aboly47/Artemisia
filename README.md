@@ -49,7 +49,17 @@ go movetime 1000
 ## TODO
  
 - [ ] Improve the evaluation. Positionally it's terrible; tactically it's less terrible, but still terrible.
-- [ ] Find out why speed sits at 500-550k nps and push it towards 1M nps.
+- [x] Find out why speed sits at 500-550k nps and push it towards 1M nps.
+  - This was fixed. The fix to this problem, which was caused by what I believe to be a zig@0.15.2 quirk, was to change the line:
+    ```zig
+    move.score = history[side][move.from().index()][move.to().index()];
+    ```
+    to:
+    ```zig
+    const slot = &history[side][move.from().index()][move.to().index()];
+    move.score = slot.*;
+    ```
+  - The total node count is the same before and after. The issue was that memcpy was capturing ~20s of a ~30s test, and changing it fixed the issue, making the search ~2-2.5x faster. I'll probably explain this more later.
 - [ ] Add more heuristics, such as null move pruning.
 - [ ] Fix UCI `setoption` handling and the PV bugs.
 - [ ] Write my own board, piece, move representation and move generation to drop the dependency on water. This might also remove the need to generate every move just to detect checkmate.
