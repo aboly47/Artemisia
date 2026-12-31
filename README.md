@@ -59,7 +59,7 @@ go movetime 1000
     const slot = &history[side][move.from().index()][move.to().index()];
     move.score = slot.*;
     ```
-  - The total node count is the same before and after. The issue was that memcpy was capturing ~20s of a ~30s test, and changing it fixed the issue, making the search ~2-2.5x faster. I'll probably explain this more later.
+  - The total node count is the same before and after. The issue was that memcpy was capturing ~20s of a ~30s test, and changing it fixed the issue, making the search ~2-2.5x faster. Now, it's still not >1M at every single position, but that'll require more pruning and stuff, but this does push the nps towards ~750k and >1M at startpos. I'll probably explain this more later.
 - [ ] Add more heuristics, such as null move pruning.
 - [ ] Fix UCI `setoption` handling and the PV bugs.
 - [ ] Write my own board, piece, move representation and move generation to drop the dependency on water. This might also remove the need to generate every move just to detect checkmate.
